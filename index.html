@@ -96,46 +96,18 @@
       const w = canvas.width;
       const h = canvas.height;
       ctx.clearRect(0,0,w,h);
-
-      // fondo
-      const grad = ctx.createLinearGradient(0,0,0,h);
-      grad.addColorStop(0,'rgba(125,211,252,0.08)');
-      grad.addColorStop(1,'rgba(6,21,34,0.02)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0,0,w,h);
-
-      // barra principal (vertical centered)
-      const barW = Math.min(120, Math.floor(w*0.12));
-      const barX = (w - barW)/2;
-      const level = Math.min(1, rms*1.8); // escalado perceptual
-      const filledH = Math.floor(level * (h - 40));
-
-      // track
-      ctx.fillStyle = 'rgba(255,255,255,0.04)';
-      roundRect(ctx, barX, 20, barW, h-40, 8, true, false);
-
-      // gradient para el fill
-      const g = ctx.createLinearGradient(0,h,0,0);
-      g.addColorStop(0,'#ff3860');
-      g.addColorStop(0.45,'#ff8a3d');
-      g.addColorStop(0.75,'#ffd34d');
-      g.addColorStop(1,'#9ef3ff');
-
-      ctx.fillStyle = g;
-      roundRect(ctx, barX, h-20-filledH, barW, filledH, 8, true, false);
-
-      // peak marker
-      if (peakRms > 0){
-        const peakY = h-20 - Math.min(1, peakRms*1.8) * (h-40);
-        ctx.fillStyle = 'rgba(255,255,255,0.9)';
-        ctx.fillRect(barX-6, peakY-2, barW+12, 4);
+      const bars = 20;
+      const barHeight = (h - 40) / bars;
+      const level = rms * bars * 1.8;
+      for(let i=0;i<bars;i++){
+        const y = h - 20 - (i+1)*barHeight;
+        if(i < level){
+          if(i/bars > 0.8) ctx.fillStyle = '#ff4d4d';
+          else if(i/bars > 0.5) ctx.fillStyle = '#ffd34d';
+          else ctx.fillStyle = '#4dff88';
+          ctx.fillRect(w*0.3, y, w*0.4, barHeight*0.8);
+        }
       }
-
-      // texto
-      ctx.font = '14px Inter, system-ui';
-      ctx.fillStyle = 'rgba(255,255,255,0.75)';
-      ctx.textAlign = 'center';
-      ctx.fillText('Nivel (RMS)', w/2, h-2);
     }
 
     function roundRect(ctx, x, y, w, h, r, fill, stroke){
