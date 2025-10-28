@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Volumetro - Microfono (HTML)</title>
+  <style>
+    :root{--bg:#0b1020;--card:#0f1724;--accent:#7dd3fc;--accent2:#60a5fa}
+    html,body{height:100%;margin:0;font-family:Inter, system-ui, -apple-system, 'Segoe UI', Roboto; background:linear-gradient(180deg,#041021 0%, #07132a 100%);color:#e6eef8}
+    .wrap{max-width:860px;margin:28px auto;padding:18px;background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));border-radius:14px;box-shadow:0 8px 30px rgba(2,6,23,0.6)}
+    h1{font-size:20px;margin:0 0 8px}
+    p.lead{margin:0 0 16px;color:#bcd7ee}
+    .controls{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+    select, button{background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.05);color:inherit;padding:8px 10px;border-radius:8px;font-size:14px}
+    button.primary{background:linear-gradient(90deg,var(--accent),var(--accent2));color:#04233b;border:none}
+    .grid{display:grid;grid-template-columns:1fr 220px;gap:12px}
+    .card{background:rgba(255,255,255,0.02);padding:12px;border-radius:10px}
+    canvas#meter{width:100%;height:240px;border-radius:8px;background:linear-gradient(180deg,#071226,#031323);display:block}
+    .side{display:flex;flex-direction:column;gap:10px}
+    .level-num{font-weight:700;font-size:28px;text-align:center}
+    .info{font-size:13px;color:#b3d6ee;text-align:center}
+    .small{font-size:12px;color:#9fbad6}
+    footer{margin-top:12px;font-size:12px;color:#9fbad6;text-align:center}
+    @media(max-width:760px){.grid{grid-template-columns:1fr;}.side{flex-direction:row;justify-content:space-between;padding-top:6px}}
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <h1>Volumetro (micro)</h1>
+    <p class="lead">Meter visual que muestra el nivel del micrófono en tiempo real. Diseñado para móvil y escritorio (requiere HTTPS o localhost).</p>
+
+    <div class="controls">
+      <select id="deviceSelect"></select>
+      <button id="startBtn" class="primary">Iniciar</button>
+      <button id="stopBtn">Detener</button>
+      <button id="peakResetBtn">Reset Peak</button>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <canvas id="meter" width="800" height="480"></canvas>
+      </div>
+
+      <div class="card side">
+        <div>
+          <div class="level-num" id="dB">-- dB</div>
+          <div class="info" id="rms">RMS: --</div>
+          <div class="small">Peak actual: <span id="peak">--</span></div>
+        </div>
+
+        <div>
+          <p class="small">Notas:</p>
+          <ul class="small">
+            <li>Necesitas dar permiso al micrófono.</li>
+            <li>Funciona mejor en Chrome y Safari modernos en móvil (HTTPS).</li>
+            <li>Si el navegador no permite enumerateDevices, se usará la entrada por defecto.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <footer>¿Quieres que lo convierta a React o que guarde audio? Responde al final.</footer>
+  </main>
+
+  <script>
+    // Elementos
+    const startBtn = document.getElementById('startBtn');
+    const stopBtn = document.getElementById('stopBtn');
+    const deviceSelect = document.getElementById('deviceSelect');
+    const dBLabel = document.getElementById('dB');
+    const rmsLabel = document.getElementById('rms');
+    const peakLabel = document.getElementById('peak');
+    const peakResetBtn = document.getElementById('peakResetBtn');
+    const canvas = document.getElementById('meter');
+    const ctx = canvas.getContext('2d');
+
+    let audioCtx = null;
+    let analyser = null;
+    let source = null;
+    let mediaStream = null;
+    let rafId = null;
+    let peak = -Infinity;
+
+    // Ajustes
+    const SMOOTHING = 0.8; // suavizado del analyser
+    const FFT_SIZE = 2048;
+
+    function bytesToDb(value){
+      // value es RMS en 0..1, convertimos a dB aproximado
+      const minDb = -100;
+      if (value <= 0) return minDb;
+      return 20 * Math.log10(value);
+    }
+
+    function drawMeter(rms, peakRms){
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0,0,w,h);
+
+      // fondo
+      const grad = ctx.createLinearGradient(0,0,0,h);
+      grad.addColorStop(0,'rgba(125,211,252,0.08)');
+      grad.addColorStop(1,'rgba(6,21,34,0.02)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0,0,w,h);
+
+      // barra principal (vertical centered)
+      const barW = Math.min(120, Math.floor(w*0.12));
+      const barX = (w - barW)/2;
+      const level = Math.min(1, rms*1.8); // escalado perceptual
+      const filledH = Math.floor(level * (h - 40));
+
+      // track
+      ctx.fillStyle = 'rgba(255,255,255,0.04)';
+      roundRect(ctx, barX, 20, barW, h-40, 8, true, false);
+
+      // gradient para el fill
+      const g = ctx.createLinearGradient(0,h,0,0);
+      g.addColorStop(0,'#ff3860');
+      g.addColorStop(0.45,'#ff8a3d');
+      g.addColorStop(0.75,'#ffd34d');
+      g.addColorStop(1,'#9ef3ff');
+
+      ctx.fillStyle = g;
+      roundRect(ctx, barX, h-20-filledH, barW, filledH, 8, true, false);
+
+      // peak marker
+      if (peakRms > 0){
+        const peakY = h-20 - Math.min(1, peakRms*1.8) * (h-40);
+        ctx.fillStyle = 'rgba(255,255,255,0.9)';
+        ctx.fillRect(barX-6, peakY-2, barW+12, 4);
+      }
+
+      // texto
+      ctx.font = '14px Inter, system-ui';
+      ctx.fillStyle = 'rgba(255,255,255,0.75)';
+      ctx.textAlign = 'center';
+      ctx.fillText('Nivel (RMS)', w/2, h-2);
+    }
+
+    function roundRect(ctx, x, y, w, h, r, fill, stroke){
+      if (typeof r === 'undefined') r = 5;
+      ctx.beginPath();
+      ctx.moveTo(x+r, y);
+      ctx.arcTo(x+w, y, x+w, y+h, r);
+      ctx.arcTo(x+w, y+h, x, y+h, r);
+      ctx.arcTo(x, y+h, x, y, r);
+      ctx.arcTo(x, y, x+w, y, r);
+      ctx.closePath();
+      if (fill) ctx.fill();
+      if (stroke) ctx.stroke();
+    }
+
+    function calcRMS(timeDomain){
+      let sum = 0;
+      for(let i=0;i<timeDomain.length;i++){
+        const v = (timeDomain[i] - 128) / 128; // from 0..255 to -1..1
+        sum += v*v;
+      }
+      return Math.sqrt(sum / timeDomain.length);
+    }
+
+    async function startStream(){
+      if (audioCtx) return;
+
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = FFT_SIZE;
+      analyser.smoothingTimeConstant = SMOOTHING;
+
+      const constraints = {audio: {deviceId: deviceSelect.value ? {exact: deviceSelect.value} : undefined}};
+      try{
+        mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
+      }catch(err){
+        alert('No se pudo acceder al micrófono: ' + err.message);
+        cleanup();
+        return;
+      }
+
+      source = audioCtx.createMediaStreamSource(mediaStream);
+      source.connect(analyser);
+
+      // buffer para time domain
+      const data = new Uint8Array(analyser.fftSize);
+
+      function loop(){
+        analyser.getByteTimeDomainData(data);
+        const rms = calcRMS(data);
+        const db = Math.round(bytesToDb(rms));
+
+        // actualiza peak
+        if (rms > peak) peak = rms;
+
+        // muestra en pantalla
+        dBLabel.textContent = db === -100 ? '-- dB' : db + ' dB';
+        rmsLabel.textContent = 'RMS: ' + rms.toFixed(4);
+        peakLabel.textContent = peak === -Infinity ? '--' : peak.toFixed(4);
+
+        drawMeter(rms, peak);
+        rafId = requestAnimationFrame(loop);
+      }
+      loop();
+    }
+
+    function stopStream(){
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = null;
+      if (source) source.disconnect();
+      if (analyser) analyser.disconnect();
+      if (mediaStream){
+        mediaStream.getTracks().forEach(t=>t.stop());
+        mediaStream = null;
+      }
+      if (audioCtx){
+        try{audioCtx.close();}catch(e){}
+        audioCtx = null;
+      }
+    }
+
+    function cleanup(){
+      stopStream();
+      dBLabel.textContent = '-- dB';
+      rmsLabel.textContent = 'RMS: --';
+      peakLabel.textContent = '--';
+      peak = -Infinity;
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+    }
+
+    // enumerar dispositivos (si es soportado)
+    async function populateDevices(){
+      if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+        // no soportado
+        deviceSelect.style.display = 'none';
+        return;
+      }
+      try{
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const inputs = devices.filter(d=>d.kind === 'audioinput');
+        deviceSelect.innerHTML = '';
+        inputs.forEach(d=>{
+          const o = document.createElement('option');
+          o.value = d.deviceId;
+          // label puede ser empty si no hay permiso; colocamos nombre genérico
+          o.textContent = d.label || 'Micrófono ' + (deviceSelect.length+1);
+          deviceSelect.appendChild(o);
+        });
+        if (inputs.length === 0){
+          const o = document.createElement('option'); o.textContent = 'No se detectaron micrófonos'; o.disabled = true; deviceSelect.appendChild(o);
+        }
+      }catch(e){
+        deviceSelect.style.display = 'none';
+      }
+    }
+
+    startBtn.addEventListener('click', async ()=>{
+      // pedir permiso y poblar dispositivos antes de crear audio context
+      try{
+        // pedir permiso mínimo para que labels estén disponibles
+        await navigator.mediaDevices.getUserMedia({audio:true});
+      }catch(e){
+        // ignore here, will handle in startStream
+      }
+      await populateDevices();
+      await startStream();
+    });
+
+    stopBtn.addEventListener('click', ()=>{
+      cleanup();
+    });
+
+    peakResetBtn.addEventListener('click', ()=>{ peak = -Infinity; peakLabel.textContent = '--'; });
+
+    // ajustar canvas resolution para pantallas dpr
+    function resizeCanvas(){
+      const ratio = window.devicePixelRatio || 1;
+      canvas.width = Math.floor(canvas.clientWidth * ratio);
+      canvas.height = Math.floor(canvas.clientHeight * ratio);
+      ctx.setTransform(ratio,0,0,ratio,0,0);
+    }
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    // detecta cambios en dispositivos
+    navigator.mediaDevices && navigator.mediaDevices.addEventListener && navigator.mediaDevices.addEventListener('devicechange', populateDevices);
+
+    // permiso previo: intenta poblar
+    populateDevices();
+
+  </script>
+</body>
+</html>
